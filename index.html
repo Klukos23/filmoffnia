@@ -1181,7 +1181,7 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
   var FORMATS = { bluray: 'Blu-ray', dvd: 'DVD', vcd: 'VCD', boxset: 'Box set' };
   var DISC_TYPES = { bluray: 'Blu-ray', dvd: 'DVD', vcd: 'VCD' };
   var KINDS = { film: 'Film', serial: 'Serial', kabaret: 'Kabaret / stand-up', koncert: 'Koncert / muzyka' };
-  var SEED_VERSION = 16; // 1: start, 2–5: zdjęcia, 6: luki + migracja wydań, 7: rozłączne kategorie + polecane w tym tygodniu, 8: partia 7, 9: partia 8, 10: partia 9 + filmy w pakietach + widok siatka/karuzela, 11: zatwierdzone plakaty pakietów Scorsese, 12: okładki HQ Strachy na Lachy, Best F(r)iends i DMX Smoke Out, 13: plakat DMX Smoke Out wariant B, 14: partia 10 (54 wydania ze zdjęć), 15: partia 11 (65 wydań) + „Do sprzedania” (duplikaty), 16: partia 12 (Wiedźmin 2001 DVD z autografem)
+  var SEED_VERSION = 17; // 1: start, 2–5: zdjęcia, 6: luki + migracja wydań, 7: rozłączne kategorie + polecane w tym tygodniu, 8: partia 7, 9: partia 8, 10: partia 9 + filmy w pakietach + widok siatka/karuzela, 11: zatwierdzone plakaty pakietów Scorsese, 12: okładki HQ Strachy na Lachy, Best F(r)iends i DMX Smoke Out, 13: plakat DMX Smoke Out wariant B, 14: partia 10 (54 wydania ze zdjęć), 15: partia 11 (65 wydań) + „Do sprzedania” (duplikaty), 16: partia 12 (Wiedźmin 2001 DVD z autografem), 17: trwały zapis „obejrzane” — kompaktowy zapis w localStorage bez osadzonych okładek
 
   function esc(v) {
     return String(v == null ? '' : v)
@@ -1966,13 +1966,17 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
     } catch (e) { raw = null; }
     if (raw) {
       try {
-        var m = migrate(JSON.parse(raw));
+        var m = migrate(expandStoredData(JSON.parse(raw)));
         if (m) {
           state = m;
           if (state.seedVersion == null) state.seedVersion = 1;
           seedNotice = upgradeSeeds();
           var catsFilled = applyMissingCategories();
-          if (seedNotice || seedPatched || catsFilled || from !== STORAGE_KEY || JSON.parse(raw).schemaVersion !== SCHEMA_VERSION) save();
+          // Zapis w formacie kompaktowym (bez osadzonych okładek data:) — przepisujemy też stare, duże zapisy v16,
+          // żeby localStorage nie był blisko limitu (~5 MB), co blokowało zapisywanie „obejrzane”.
+          var storedCompact = false;
+          try { storedCompact = JSON.parse(raw).storageFormat === STORAGE_FORMAT; } catch (e2) { storedCompact = false; }
+          if (!storedCompact || seedNotice || seedPatched || catsFilled || from !== STORAGE_KEY || JSON.parse(raw).schemaVersion !== SCHEMA_VERSION) save();
           return;
         }
       } catch (e) { console.warn('FilmOFFnia: nie udało się odczytać zapisu, ładuję katalog startowy.', e); }
@@ -1980,9 +1984,124 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
     state = freshState();
     save();
   }
+
+  /* =========================================================
+   * ZAPIS KOMPAKTOWY W localStorage
+   * Pełny stan zawiera okładki osadzone jako data:image (kilka MB) — zapis całego stanu zajmował ~4,7 mln znaków
+   * (~9 MB w UTF-16), czyli więcej niż limit localStorage w Safari (~5 MB). Zapis wtedy się nie udawał i po
+   * odświeżeniu wracał katalog startowy (wszystko „nieobejrzane”).
+   * Teraz zapisujemy tylko różnice względem katalogu startowego: dla wydań z katalogu {id, zmienione pola},
+   * dla filmów w zestawach tylko zmienione filmy; okładki data: z katalogu nigdy nie trafiają do localStorage.
+   * Przy wczytywaniu odtwarzamy pełne wydania z katalogu startowego i nakładamy zapisane zmiany.
+   * ======================================================= */
+  var STORAGE_FORMAT = 3;
+  var seedIndexCache = null;
+  function seedIndexForStorage() {
+    if (seedIndexCache) return seedIndexCache;
+    var by = {};
+    try { seedData().forEach(function (r) { by[r.id] = r; }); } catch (e) { return by; }
+    seedIndexCache = by;
+    return by;
+  }
+  function sameValue(a, b) {
+    if (a === b) return true;
+    if (a == null || b == null) return a == null && b == null;
+    if (typeof a !== 'object' && typeof b !== 'object') return false;
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  function compactReleaseForStorage(r, seed) {
+    if (!seed) {
+      // własne wydanie użytkownika — zapisujemy w całości (razem z ewentualną własną okładką)
+      return r;
+    }
+    var out = { id: r.id }, k;
+    for (k in r) {
+      if (!Object.prototype.hasOwnProperty.call(r, k) || k === 'id' || k === 'films' || k === 'addedAt') continue;
+      if (k === 'cover' && /^data:/.test(r.cover || '') && r.cover === seed.cover) continue;
+      if (!sameValue(r[k], seed[k])) out[k] = r[k];
+    }
+    var films = Array.isArray(r.films) ? r.films : [], sfilms = Array.isArray(seed.films) ? seed.films : [];
+    var sameList = films.length === sfilms.length && films.every(function (f, i) { return sfilms[i] && sfilms[i].id === f.id; });
+    if (!sameList) {
+      if (films.length || sfilms.length) { out.films = films; out.filmsFull = 1; }
+    } else {
+      var fd = [];
+      films.forEach(function (f, i) {
+        var sf = sfilms[i], d = null, fk;
+        for (fk in f) {
+          if (!Object.prototype.hasOwnProperty.call(f, fk) || fk === 'id') continue;
+          if (fk === 'cover' && /^data:/.test(f.cover || '') && f.cover === sf.cover) continue;
+          if (!sameValue(f[fk], sf[fk])) { d = d || { id: f.id }; d[fk] = f[fk]; }
+        }
+        if (d) fd.push(d);
+      });
+      if (fd.length) out.films = fd;
+    }
+    return out;
+  }
+  function compactStateForStorage(st) {
+    var seeds = seedIndexForStorage();
+    return {
+      schemaVersion: st.schemaVersion,
+      storageFormat: STORAGE_FORMAT,
+      seedVersion: st.seedVersion,
+      removedSeedIds: st.removedSeedIds || [],
+      forSaleCleared: st.forSaleCleared || [],
+      featuredId: st.featuredId || null,
+      releases: (st.releases || []).map(function (r) { return compactReleaseForStorage(r, seeds[r.id]); }),
+      recommendations: st.recommendations || { candidates: [] }
+    };
+  }
+  function expandStoredRelease(r, seeds) {
+    if (!r || typeof r !== 'object') return r;
+    var seed = r.id ? seeds[r.id] : null;
+    if (!seed) return r;
+    var out = JSON.parse(JSON.stringify(seed)), k;
+    for (k in r) {
+      if (!Object.prototype.hasOwnProperty.call(r, k) || k === 'films' || k === 'filmsFull' || k === 'addedAt') continue;
+      out[k] = r[k];
+    }
+    if (r.filmsFull) {
+      out.films = Array.isArray(r.films) ? r.films : [];
+    } else if (Array.isArray(r.films)) {
+      var byIdF = {};
+      (out.films || []).forEach(function (f) { byIdF[f.id] = f; });
+      r.films.forEach(function (d) {
+        if (!d || typeof d !== 'object') return;
+        var f = byIdF[d.id];
+        if (!f) return;
+        for (k in d) { if (Object.prototype.hasOwnProperty.call(d, k) && k !== 'id') f[k] = d[k]; }
+      });
+    }
+    if (!out.cover && seed.cover) out.cover = seed.cover;
+    (out.films || []).forEach(function (f) {
+      if (f.cover) return;
+      var sf = (seed.films || []).filter(function (x) { return x.id === f.id; })[0];
+      if (sf && sf.cover) f.cover = sf.cover;
+    });
+    return out;
+  }
+  function expandStoredData(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data) || data.storageFormat !== STORAGE_FORMAT) return data;
+    var seeds = seedIndexForStorage();
+    var copy = Object.assign({}, data);
+    var rel = data.releases || data.items || data.movies || data.collection;
+    if (Array.isArray(rel)) copy.releases = rel.map(function (r) { return expandStoredRelease(r, seeds); });
+    return copy;
+  }
+
   function save() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); return true; }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(compactStateForStorage(state))); return true; }
     catch (e) {
+      // Awaryjnie: pełny zapis bez osadzonych okładek z katalogu startowego (gdyby format kompaktowy zawiódł)
+      try {
+        var seeds = seedIndexForStorage(), slim = JSON.parse(JSON.stringify(state));
+        slim.releases.forEach(function (r) {
+          var sd = seeds[r.id]; if (!sd) return;
+          if (r.cover && r.cover === sd.cover && /^data:/.test(r.cover)) r.cover = '';
+        });
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(slim)); return true;
+      } catch (e3) {}
       if (!save.warned) { save.warned = true; toast('Nie można zapisać w tej przeglądarce (tryb prywatny, podgląd lub brak miejsca). Zmiany działają do zamknięcia strony — użyj Eksportu JSON.', true); }
       return false;
     }
