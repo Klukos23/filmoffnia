@@ -355,6 +355,19 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
 .s-f{font-size:11px;font-weight:800;padding:2px 7px;border-radius:5px;background:var(--blu);color:#fff;text-transform:uppercase;white-space:nowrap}
 .s-f.dvd{background:#d9d9de;color:#111}.s-f.vcd{background:#14664a;color:#fff}.s-f.boxset{background:#8f1424}
 .s-r{color:#f5c518;font-weight:800;white-space:nowrap}
+
+.sync-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-left:4px;background:#6b6b76}
+.sync-dot.on{background:#3ecf8e}
+.sync-dot.err{background:#e5484d}
+.watch-savebar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:80;display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center;
+  background:#16161c;border:1px solid #34343e;border-radius:14px;padding:12px 14px;box-shadow:0 16px 40px rgba(0,0,0,.55);color:#f2f2f5;max-width:calc(100vw - 24px)}
+.watch-savebar[hidden]{display:none}
+.toasts{bottom:92px}
+.watch-savebar-actions{display:flex;gap:8px}
+.sync-body .field{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.sync-body input[type=password]{background:#121218;border:1px solid var(--line);color:inherit;border-radius:8px;padding:10px 12px}
+.sync-check{display:flex;gap:8px;align-items:center;margin:10px 0 14px}
+
 </style>
 </head>
 <body>
@@ -372,6 +385,7 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
     <button class="btn primary" data-action="add" title="Dodaj tytuł"><span class="ico">＋</span><span class="lbl">Dodaj</span></button>
     <button class="btn" data-action="bulk" title="Wklej listę tytułów"><span class="ico">☰</span><span class="lbl">Wklej listę</span></button>
     <button class="btn" data-action="random" title="Wylosuj tytuł do obejrzenia"><span class="ico">🎲</span><span class="lbl">Losuj</span></button>
+    <button class="btn" data-sync-open title="Synchronizacja obejrzanych" aria-label="Synchronizacja obejrzanych"><span class="ico">☁</span><span class="lbl">Sync</span><span class="sync-dot off" id="sync-dot" aria-hidden="true"></span></button>
     <button class="btn" data-action="export" title="Eksportuj kolekcję do pliku JSON"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg></span><span class="lbl">Eksport</span></button>
     <button class="btn" data-action="import" title="Importuj kolekcję z pliku JSON"><span class="ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4m-5 5 5-5 5 5M5 20h14"/></svg></span><span class="lbl">Import</span></button>
     <input type="file" id="import-file" accept="application/json,.json" hidden>
@@ -2125,6 +2139,17 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
   }
 
   function save() {
+    var swapped = false, pendingSnap = null;
+    if (typeof watchPending !== 'undefined' && watchPending && watchBaseline) {
+      pendingSnap = snapshotWatched();
+      restoreWatched(watchBaseline);
+      swapped = true;
+    }
+    var okSave = saveStored();
+    if (swapped) restoreWatched(pendingSnap);
+    return okSave;
+  }
+  function saveStored() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(compactStateForStorage(state))); return true; }
     catch (e) {
       // Awaryjnie: pełny zapis bez osadzonych okładek z katalogu startowego (gdyby format kompaktowy zawiódł)
@@ -18857,8 +18882,10 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
    * ======================================================= */
   function toggleWatch(id) {
     var r = byId(id); if (!r) return;
-    setWatched(r, !r.watched); commit();
-    toast((r.watched ? '✓ Obejrzane: ' : 'Do obejrzenia: ') + r.title, false);
+    beginWatchChange();
+    setWatched(r, !r.watched);
+    renderAll(); if (openDetailId) refreshDetail();
+    finishWatchChange();
   }
   function toggleForSale(id) {
     var r = byId(id); if (!r) return;
@@ -18885,7 +18912,7 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
       if (r) {
         var fid = el.getAttribute('data-film-watch');
         var f = r.films.filter(function (x) { return x.id === fid; })[0];
-        if (f) { f.watched = !f.watched; syncBoxWatched(r); commit(); toast((f.watched ? '✓ Obejrzany: ' : 'Do obejrzenia: ') + f.title, false); }
+        if (f) { beginWatchChange(); f.watched = !f.watched; syncBoxWatched(r); renderAll(); if (openDetailId) refreshDetail(); finishWatchChange(); }
       }
       return;
     }
@@ -18978,6 +19005,8 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
   try {
     load();
     renderAll();
+    pullWatchedJson();
+    updateSyncDot();
     setTopbarH();
   } catch (err) {
     console.error('FilmOFFnia: błąd uruchomienia', err);
@@ -19005,6 +19034,305 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
     cmpReleases: cmpTitle,
     resetToSeed: function () { state = freshState(); commit(); }
   };
+
+  /* =========================================================
+   * SYNCHRONIZACJA „OBEJRZANYCH” (watched.json w repozytorium GitHub Pages)
+   * Klucz dostępu użytkownika jest wyłącznie w localStorage tej przeglądarki.
+   * ======================================================= */
+  var SYNC_TOKEN_KEY = 'filmoffnia.sync.token';
+  var SYNC_PREFS_KEY = 'filmoffnia.sync.prefs';
+  var SYNC_REPO = 'Klukos23/filmoffnia';
+  var SYNC_PATH = 'watched.json';
+  var watchPending = false;
+  var watchBaseline = null;
+  var syncStatus = 'local';
+
+  function syncPrefs() {
+    try { return JSON.parse(localStorage.getItem(SYNC_PREFS_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function setSyncPrefs(p) {
+    try { localStorage.setItem(SYNC_PREFS_KEY, JSON.stringify(p)); } catch (e) {}
+  }
+  function syncToken() {
+    try { return localStorage.getItem(SYNC_TOKEN_KEY) || ''; } catch (e) { return ''; }
+  }
+  function snapshotWatched() {
+    var snap = { releases: {}, films: {} };
+    state.releases.forEach(function (r) {
+      snap.releases[r.id] = !!r.watched;
+      (r.films || []).forEach(function (f) { snap.films[r.id + '/' + f.id] = !!f.watched; });
+    });
+    return snap;
+  }
+  function restoreWatched(snap) {
+    if (!snap) return;
+    state.releases.forEach(function (r) {
+      if (Object.prototype.hasOwnProperty.call(snap.releases, r.id)) r.watched = !!snap.releases[r.id];
+      (r.films || []).forEach(function (f) {
+        var k = r.id + '/' + f.id;
+        if (Object.prototype.hasOwnProperty.call(snap.films, k)) f.watched = !!snap.films[k];
+      });
+    });
+  }
+  function pendingWatchCount() {
+    if (!watchPending || !watchBaseline) return 0;
+    var now = snapshotWatched(), n = 0, k;
+    for (k in now.releases) if (now.releases[k] !== watchBaseline.releases[k]) n++;
+    for (k in now.films) if (now.films[k] !== watchBaseline.films[k]) n++;
+    return n;
+  }
+  function beginWatchChange() {
+    if (!watchPending) { watchBaseline = snapshotWatched(); watchPending = true; }
+  }
+  function finishWatchChange() {
+    if (watchPending && pendingWatchCount() === 0) { watchPending = false; watchBaseline = null; }
+    renderWatchBar();
+    if (syncPrefs().autoSave && watchPending) saveWatchedChanges();
+  }
+  function watchedPayload() {
+    var watched = {}, boxWatched = {};
+    state.releases.forEach(function (r) {
+      watched[r.id] = !!r.watched;
+      (r.films || []).forEach(function (f) { boxWatched[f.id] = !!f.watched; });
+    });
+    return { version: 1, updatedAt: new Date().toISOString(), watched: watched, boxWatched: boxWatched };
+  }
+  function applyRemoteWatched(remote) {
+    if (!remote || typeof remote !== 'object') return false;
+    var w = remote.watched && typeof remote.watched === 'object' ? remote.watched : {};
+    var bw = remote.boxWatched && typeof remote.boxWatched === 'object' ? remote.boxWatched : {};
+    var changed = false;
+    state.releases.forEach(function (r) {
+      if (Object.prototype.hasOwnProperty.call(w, r.id) && !!r.watched !== !!w[r.id]) { r.watched = !!w[r.id]; changed = true; }
+      (r.films || []).forEach(function (f) {
+        if (Object.prototype.hasOwnProperty.call(bw, f.id) && !!f.watched !== !!bw[f.id]) { f.watched = !!bw[f.id]; changed = true; }
+      });
+    });
+    return changed;
+  }
+  function unionRemoteWatched(remote) {
+    var w = remote.watched && typeof remote.watched === 'object' ? remote.watched : {};
+    var bw = remote.boxWatched && typeof remote.boxWatched === 'object' ? remote.boxWatched : {};
+    var changed = false;
+    state.releases.forEach(function (r) {
+      if (w[r.id] && !r.watched) { r.watched = true; changed = true; }
+      (r.films || []).forEach(function (f) {
+        if (bw[f.id] && !f.watched) { f.watched = true; changed = true; }
+      });
+    });
+    return changed;
+  }
+  function localHasWatched() {
+    return state.releases.some(function (r) {
+      return !!r.watched || (r.films || []).some(function (f) { return !!f.watched; });
+    });
+  }
+  function remoteHasEntries(remote) {
+    if (!remote || typeof remote !== 'object') return false;
+    var w = remote.watched || {}, bw = remote.boxWatched || {};
+    return Object.keys(w).length > 0 || Object.keys(bw).length > 0;
+  }
+  function fetchWatchedJson() {
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+    if (location.protocol === 'file:') return Promise.resolve(null);
+    return fetch('./watched.json?t=' + Date.now(), { cache: 'no-store' }).then(function (res) {
+      if (!res.ok) return null;
+      return res.json();
+    }).catch(function () { return null; });
+  }
+  function mergeRemoteWatched(remote) {
+    if (!remoteHasEntries(remote)) return false;
+    if (watchPending) return false;
+    var prefs = syncPrefs();
+    var remoteTime = Date.parse(remote.updatedAt || '') || 0;
+    var localTime = Date.parse(prefs.savedAt || '') || 0;
+    var changed = false;
+    if (!localHasWatched() || (prefs.savedAt && remoteTime > localTime)) {
+      changed = applyRemoteWatched(remote);
+    } else if (!prefs.savedAt && localHasWatched()) {
+      changed = unionRemoteWatched(remote);
+    } else {
+      return false;
+    }
+    if (changed) {
+      save();
+      prefs.savedAt = remote.updatedAt || new Date().toISOString();
+      setSyncPrefs(prefs);
+      renderAll();
+    }
+    syncStatus = 'synced';
+    updateSyncDot();
+    return changed;
+  }
+  function pullWatchedJson() {
+    return fetchWatchedJson().then(function (remote) {
+      if (!remote) { syncStatus = syncToken() ? 'ready' : 'local'; updateSyncDot(); return false; }
+      return mergeRemoteWatched(remote);
+    });
+  }
+
+  function b64encodeUtf8(str) {
+    var bytes = new TextEncoder().encode(str), bin = '', i;
+    for (i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function ghHeaders(token) {
+    return { 'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28' };
+  }
+  function ghGetSha(token) {
+    return fetch('https://api.github.com/repos/' + SYNC_REPO + '/contents/' + SYNC_PATH + '?t=' + Date.now(), { headers: ghHeaders(token), cache: 'no-store' }).then(function (res) {
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error('gh ' + res.status);
+      return res.json().then(function (j) { return j.sha || null; });
+    });
+  }
+  function ghPutWatched(token, payload, retried) {
+    return ghGetSha(token).then(function (sha) {
+      var body = { message: 'Aktualizacja obejrzanych FilmOFFni', content: b64encodeUtf8(JSON.stringify(payload, null, 2) + '\n') };
+      if (sha) body.sha = sha;
+      return fetch('https://api.github.com/repos/' + SYNC_REPO + '/contents/' + SYNC_PATH, {
+        method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, ghHeaders(token)), body: JSON.stringify(body)
+      }).then(function (res) {
+        if (res.status === 409 && !retried) return ghPutWatched(token, payload, true);
+        if (!res.ok) throw new Error('gh ' + res.status);
+        return true;
+      });
+    });
+  }
+
+  function ensureWatchBar() {
+    var bar = document.getElementById('watch-savebar');
+    if (bar) return bar;
+    bar = document.createElement('div');
+    bar.id = 'watch-savebar';
+    bar.className = 'watch-savebar';
+    bar.hidden = true;
+    bar.setAttribute('role', 'status');
+    document.body.appendChild(bar);
+    return bar;
+  }
+  function renderWatchBar() {
+    var bar = ensureWatchBar();
+    var n = pendingWatchCount();
+    if (!watchPending || n === 0) { bar.hidden = true; bar.innerHTML = ''; return; }
+    var word = plural(n, 'niezapisana zmiana', 'niezapisane zmiany', 'niezapisanych zmian');
+    bar.hidden = false;
+    bar.innerHTML = '<div class="watch-savebar-text">Obejrzane: <b>' + n + '</b> ' + word + '</div>' +
+      '<div class="watch-savebar-actions">' +
+      '<button type="button" class="btn primary" data-watch-save>Zapisz</button>' +
+      '<button type="button" class="btn" data-watch-cancel>Anuluj</button></div>';
+  }
+  function cancelWatchedChanges() {
+    if (!watchPending) return;
+    restoreWatched(watchBaseline);
+    watchPending = false;
+    watchBaseline = null;
+    renderAll();
+    renderWatchBar();
+    toast('Cofnięto niezapisane zmiany obejrzanych.', false);
+  }
+  function saveWatchedChanges() {
+    if (!watchPending) return Promise.resolve(false);
+    watchPending = false;
+    watchBaseline = null;
+    var ok = save();
+    var prefs = syncPrefs();
+    prefs.savedAt = new Date().toISOString();
+    setSyncPrefs(prefs);
+    renderWatchBar();
+    var token = syncToken();
+    if (!token) {
+      showLocalSavedNotice();
+      return Promise.resolve(ok);
+    }
+    var payload = watchedPayload();
+    prefs.savedAt = payload.updatedAt;
+    setSyncPrefs(prefs);
+    return ghPutWatched(token, payload, false).then(function () {
+      syncStatus = 'synced'; updateSyncDot();
+      toast('Zapisano w chmurze ✅', false);
+      return true;
+    }).catch(function () {
+      syncStatus = 'error'; updateSyncDot();
+      toast('Zapisano lokalnie, ale nie udało się zapisać w chmurze.', true);
+      return false;
+    });
+  }
+  function showLocalSavedNotice() {
+    var bar = ensureWatchBar();
+    bar.hidden = false;
+    bar.innerHTML = '<div class="watch-savebar-text">Zapisano na tym urządzeniu.</div>' +
+      '<div class="watch-savebar-actions"><button type="button" class="btn primary" data-sync-open>Podłącz synchronizację</button>' +
+      '<button type="button" class="btn" data-watch-dismiss>Zamknij</button></div>';
+  }
+  function updateSyncDot() {
+    var dot = document.getElementById('sync-dot');
+    if (!dot) return;
+    dot.className = 'sync-dot ' + (syncToken() ? (syncStatus === 'error' ? 'err' : 'on') : 'off');
+  }
+  function openSyncModal() {
+    var prefs = syncPrefs();
+    var has = !!syncToken();
+    openModal('<div class="mhead"><h2>Synchronizacja obejrzanych</h2><button class="icon-btn" data-action="close" aria-label="Zamknij">✕</button></div>' +
+      '<div class="mbody sync-body">' +
+      '<p>Wklej klucz dostępu GitHub raz na tym urządzeniu. Klucz zostaje tylko w tej przeglądarce i nie trafia do kodu strony.</p>' +
+      '<p class="hint">Utwórz Fine-grained token tylko dla repozytorium <b>Klukos23/filmoffnia</b>, z uprawnieniem <b>Contents: Read and write</b>.<br>' +
+      '<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Otwórz stronę tworzenia tokena</a></p>' +
+      '<label class="field"><span>Klucz dostępu GitHub</span><input id="sync-token" type="password" autocomplete="off" spellcheck="false" placeholder="' + (has ? 'Klucz jest zapisany w tej przeglądarce' : 'github_pat_…') + '"></label>' +
+      '<label class="sync-check"><input id="sync-auto" type="checkbox"' + (prefs.autoSave ? ' checked' : '') + '> Zapisuj automatycznie po kliknięciu (bez pytania)</label>' +
+      '<div class="dbtns"><button type="button" class="btn primary" data-sync-save>Zapisz klucz i zsynchronizuj</button>' +
+      '<button type="button" class="btn" data-sync-disconnect>Odłącz klucz</button></div>' +
+      '<p class="hint" id="sync-msg">' + (has ? 'Synchronizacja jest podłączona na tym urządzeniu.' : 'Bez klucza obejrzane zapisują się tylko na tym urządzeniu.') + '</p>' +
+      '</div>', 'medium');
+  }
+  function saveSyncSettings() {
+    var input = document.getElementById('sync-token');
+    var auto = document.getElementById('sync-auto');
+    var prefs = syncPrefs();
+    prefs.autoSave = !!(auto && auto.checked);
+    setSyncPrefs(prefs);
+    var val = input && input.value ? input.value.trim() : '';
+    if (val) {
+      try { localStorage.setItem(SYNC_TOKEN_KEY, val); } catch (e) {}
+      if (input) input.value = '';
+    }
+    updateSyncDot();
+    var token = syncToken();
+    if (!token) { toast('Zapisano ustawienia. Klucz nie został podany.', false); return; }
+    if (watchPending) {
+      saveWatchedChanges().then(function () { closeModal(); });
+      return;
+    }
+    var payload = watchedPayload();
+    ghPutWatched(token, payload, false).then(function () {
+      prefs = syncPrefs(); prefs.savedAt = payload.updatedAt; setSyncPrefs(prefs);
+      syncStatus = 'synced'; updateSyncDot();
+      toast('Zapisano w chmurze ✅', false);
+      closeModal();
+    }).catch(function () {
+      syncStatus = 'error'; updateSyncDot();
+      toast('Nie udało się zsynchronizować. Sprawdź klucz i spróbuj ponownie.', true);
+    });
+  }
+  function disconnectSync() {
+    try { localStorage.removeItem(SYNC_TOKEN_KEY); } catch (e) {}
+    syncStatus = 'local';
+    updateSyncDot();
+    closeModal();
+    toast('Odłączono klucz synchronizacji z tej przeglądarki.', false);
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target, el;
+    if (!t || !t.closest) return;
+    if ((el = t.closest('[data-watch-save]'))) { saveWatchedChanges(); return; }
+    if ((el = t.closest('[data-watch-cancel]'))) { cancelWatchedChanges(); return; }
+    if ((el = t.closest('[data-watch-dismiss]'))) { renderWatchBar(); var bar = document.getElementById('watch-savebar'); if (bar) bar.hidden = true; return; }
+    if ((el = t.closest('[data-sync-open]'))) { openSyncModal(); return; }
+    if ((el = t.closest('[data-sync-save]'))) { saveSyncSettings(); return; }
+    if ((el = t.closest('[data-sync-disconnect]'))) { disconnectSync(); return; }
+  });
+
 })();
 
 </script>
