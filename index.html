@@ -50,6 +50,28 @@ a{color:inherit}
 .btn .ico{font-size:15px;line-height:1;display:inline-flex}
 .cover:has(> .gen) > .imdb{display:none}
 
+
+/* ---------- Karuzela wyróżnień ---------- */
+.hero.hero-carousel{display:block;padding:0}
+.hero-slides{position:absolute;inset:0}
+.hero-slide{position:absolute;inset:0;display:flex;align-items:flex-end;padding:clamp(20px,4vw,56px) clamp(16px,4vw,60px) calc(clamp(20px,4vw,56px) + 12vh);opacity:0;visibility:hidden;transition:opacity .45s ease;pointer-events:none}
+.hero-slide.active{opacity:1;visibility:visible;pointer-events:auto;z-index:1}
+.hero-arrow{position:absolute;top:46%;z-index:3;width:46px;height:46px;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.38);color:#fff;font-size:32px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.hero-arrow:hover,.hero-arrow:focus-visible{background:rgba(0,0,0,.62)}
+.hero-arrow.prev{left:14px}
+.hero-arrow.next{right:14px}
+.hero-dots{position:absolute;z-index:3;left:50%;transform:translateX(-50%);bottom:calc(12vh + 10px);display:flex;gap:8px}
+.hero-dot{width:28px;height:4px;border:0;border-radius:4px;padding:0;background:rgba(255,255,255,.38);cursor:pointer}
+.hero-dot.active{background:#fff}
+@media (max-width:640px){
+  .hero.hero-carousel{padding:0}
+  .hero-slide{flex-direction:column;justify-content:flex-end;align-items:stretch;padding:48px 16px 36px}
+  .hero-arrow{width:36px;height:36px;font-size:26px;top:38%}
+  .hero-arrow.prev{left:6px}
+  .hero-arrow.next{right:6px}
+  .hero-dots{bottom:12px}
+}
+
 /* ---------- HERO (pełnoekranowy kadr, jak w serwisach VOD) ---------- */
 .hero{position:relative;min-height:76vh;display:flex;align-items:flex-end;overflow:hidden;background:#000;
   padding:clamp(20px,4vw,56px) clamp(16px,4vw,60px) calc(clamp(20px,4vw,56px) + 12vh);margin-bottom:-12vh}
@@ -18126,22 +18148,117 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
       var x = displayRating(a), y = displayRating(b); return (y ? y.v : 0) - (x ? x.v : 0);
     })[0] || null;
   }
-  function renderHero() {
-    var hero = $('#hero'), r = featured();
-    if (!r) {
-      hero.className = 'hero';
-      hero.innerHTML = '<div class="hero-grad"></div><div class="hero-inner"><div class="hero-text"><div class="hero-kicker">Twoja półka jest pusta</div><h1>Dodaj pierwszy film</h1><p>Dodaj tytuł ręcznie albo wklej całą listę z półki.</p><div class="hero-btns"><button class="btn primary" data-action="add">＋ Dodaj tytuł</button><button class="btn" data-action="bulk">☰ Wklej listę</button></div></div></div>';
-      return;
+
+  /* ---------- Karuzela wyróżnień: 4 slajdy, zmiana w poniedziałek ---------- */
+  var HERO_SLIDES = 4;
+  var HERO_AUTOPLAY_MS = 6500;
+  var heroIndex = 0;
+  var heroTimer = null;
+  var heroPaused = { hover: false, focus: false };
+  var heroKey = '';
+
+  function localIsoWeek(d) {
+    d = d || new Date();
+    var date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    var day = date.getDay() || 7;
+    date.setDate(date.getDate() + 4 - day);
+    var isoYear = date.getFullYear();
+    var yearStart = new Date(isoYear, 0, 1);
+    var week = Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+    return { year: isoYear, week: week };
+  }
+  function heroWeekIndex(d) {
+    var iso = localIsoWeek(d);
+    return iso.year * 53 + iso.week;
+  }
+  function heroIsCollection(r) {
+    return r.format === 'boxset' || (r.films && r.films.length > 1) || r.kind === 'serial';
+  }
+  function heroQuality(r) {
+    var bd = heroBackdrop(r);
+    var plot = String(r.plot || '').trim();
+    if (bd && plot.length >= 40) return 2;
+    if ((bd || safeUrl(r.cover)) && plot.length >= 20) return 1;
+    return 0;
+  }
+  function heroHash(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function heroShuffle(list, seed) {
+    var a = list.slice(), x = seed >>> 0, i, j, t;
+    for (i = a.length - 1; i > 0; i--) {
+      x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+      j = x % (i + 1);
+      t = a[i]; a[i] = a[j]; a[j] = t;
     }
+    return a;
+  }
+  function heroPool(collection) {
+    var all = state.releases.filter(function (r) { return heroIsCollection(r) === collection; });
+    var good = all.filter(function (r) { return heroQuality(r) === 2; });
+    if (good.length >= 2) return good;
+    var ok = all.filter(function (r) { return heroQuality(r) >= 1; });
+    return ok.length >= 2 ? ok : all;
+  }
+  function heroRotate(pool, weekIndex, count, exclude) {
+    pool = pool.filter(function (r) { return !exclude[r.id]; }).slice().sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+    if (!pool.length || count <= 0) return [];
+    var ordered = heroShuffle(pool, 0xF11A0FF);
+    var start = ((weekIndex * 2) % ordered.length + ordered.length) % ordered.length;
+    var out = [], k;
+    for (k = 0; k < ordered.length && out.length < count; k++) out.push(ordered[(start + k) % ordered.length]);
+    return out;
+  }
+  function heroDate(d) {
+    if (!d) return new Date();
+    if (Object.prototype.toString.call(d) === '[object Date]') return d;
+    var m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+    return new Date(d);
+  }
+  function heroCarousel(d) {
+    var weekIndex = heroWeekIndex(heroDate(d));
+    var pinned = state.featuredId && byId(state.featuredId);
+    var exclude = {};
+    var cols = [], films = [];
+    var needCols = 2, needFilms = 2;
+    if (pinned) {
+      exclude[pinned.id] = true;
+      if (heroIsCollection(pinned)) needCols = 1; else needFilms = 1;
+    }
+    cols = heroRotate(heroPool(true), weekIndex, needCols, exclude);
+    cols.forEach(function (r) { exclude[r.id] = true; });
+    films = heroRotate(heroPool(false), weekIndex, needFilms, exclude);
+    films.forEach(function (r) { exclude[r.id] = true; });
+    var slides = [];
+    if (pinned) slides.push(pinned);
+    // przeplataj kolekcje i filmy, żeby karuzela nie pokazywała samych boxów pod rząd
+    var ci = 0, fi = 0;
+    while (slides.length < HERO_SLIDES && (ci < cols.length || fi < films.length)) {
+      if (ci < cols.length && slides.length < HERO_SLIDES) slides.push(cols[ci++]);
+      if (fi < films.length && slides.length < HERO_SLIDES) slides.push(films[fi++]);
+    }
+    if (slides.length < HERO_SLIDES) {
+      state.releases.forEach(function (r) {
+        if (slides.length >= HERO_SLIDES || exclude[r.id]) return;
+        slides.push(r); exclude[r.id] = true;
+      });
+    }
+    return slides.slice(0, HERO_SLIDES);
+  }
+  function heroSlideHTML(r, idx, active) {
     var rating = displayRating(r), gold = isGolden(r), bd = heroBackdrop(r), url = bd || safeUrl(r.cover);
     var desc = r.plot ? r.plot : r.format === 'boxset' && r.films.length
       ? 'Kolekcja ' + r.films.length + ' ' + plural(r.films.length, 'filmu', 'filmów', 'filmów') + ': ' + r.films.map(function (f) { return f.title + (f.year ? ' (' + f.year + ')' : ''); }).join(', ') + '.'
       : (r.cast.length ? 'Obsada: ' + r.cast.slice(0, 4).join(', ') + '.' : '');
     var dir = r.director || (r.films.length ? r.films.map(function (f) { return f.director; }).filter(function (d, i, a) { return d && a.indexOf(d) === i; }).join(', ') : '');
-    hero.className = 'hero' + (gold ? ' gold-hero' : '');
-    hero.innerHTML = (url ? '<div class="hero-media"><img class="hero-bg' + (bd ? '' : ' poster') + '" src="' + esc(url) + '" alt="" aria-hidden="true" referrerpolicy="no-referrer" onerror="var m=this.parentNode;if(m)m.remove()"></div>' : '') +
-      '<div class="hero-grad"></div><div class="hero-inner">' +
-      '<div class="hero-text"><div class="hero-kicker">' + (gold ? '★ Złote Hollywood · wyróżnione wydanie' : 'Wyróżnione wydanie') + '</div>' +
+    var kind = heroIsCollection(r) ? 'Kolekcja' : 'Film';
+    return '<article class="hero-slide' + (active ? ' active' : '') + (gold ? ' gold-hero' : '') + '" data-hero-slide="' + idx + '" data-hero-id="' + esc(r.id) + '" aria-hidden="' + (active ? 'false' : 'true') + '">' +
+      (url ? '<div class="hero-media"><img class="hero-bg' + (bd ? '' : ' poster') + '" src="' + esc(url) + '" alt="" aria-hidden="true" referrerpolicy="no-referrer" onerror="var m=this.parentNode;if(m)m.remove()"></div>' : '') +
+      '<div class="hero-grad"></div><div class="hero-inner"><div class="hero-text">' +
+      '<div class="hero-kicker">' + (gold ? '★ Złote Hollywood · ' : '') + 'Wyróżnione w tym tygodniu · ' + kind + '</div>' +
       '<h1>' + esc(r.title) + '</h1><div class="hero-meta">' +
       (yearsOf(r) ? '<span>' + esc(yearsOf(r)) + '</span>' : '') + '<span class="fbadge ' + r.format + '">' + esc(formatLabel(r)) + '</span>' + (gold ? '<span class="wb">WB</span>' : '') +
       (rating ? '<span style="color:#f5c518;font-weight:800">' + esc(fmtRating(rating.v)) + (rating.avg ? ' śr.' : '') + ' IMDb</span>' : '') +
@@ -18150,8 +18267,87 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
       (desc ? '<p class="hero-desc">' + esc(desc) + '</p>' : '') + '<div class="hero-btns">' +
       '<button class="btn primary" data-open="' + esc(r.id) + '">ℹ Szczegóły</button>' +
       '<button class="btn" data-watch="' + esc(r.id) + '">' + (r.watched ? '↺ Oznacz jako nieobejrzane' : '✓ Oznacz jako obejrzane') + '</button>' +
-      '<button class="btn ghost" data-action="random" title="Losuj inny" aria-label="Losuj inny">🎲<span class="hb-lbl"> Losuj inny</span></button></div></div></div>';
+      '<button class="btn ghost" data-action="random" title="Losuj inny" aria-label="Losuj inny">🎲<span class="hb-lbl"> Losuj inny</span></button></div></div></div></article>';
   }
+  function heroModalOpen() {
+    var root = $('#modal-root');
+    return !!(root && root.innerHTML);
+  }
+  function stopHeroAutoplay() {
+    if (heroTimer) { clearInterval(heroTimer); heroTimer = null; }
+  }
+  function startHeroAutoplay() {
+    stopHeroAutoplay();
+    heroTimer = setInterval(function () {
+      if (heroPaused.hover || heroPaused.focus || heroModalOpen()) return;
+      if (document.hidden) return;
+      showHeroSlide(heroIndex + 1, false);
+    }, HERO_AUTOPLAY_MS);
+  }
+  function showHeroSlide(i, user) {
+    var hero = $('#hero');
+    var slides = $all('.hero-slide', hero);
+    if (!slides.length) return;
+    heroIndex = (i % slides.length + slides.length) % slides.length;
+    slides.forEach(function (el, n) {
+      var on = n === heroIndex;
+      el.classList.toggle('active', on);
+      el.setAttribute('aria-hidden', on ? 'false' : 'true');
+    });
+    $all('.hero-dot', hero).forEach(function (el, n) {
+      var on = n === heroIndex;
+      el.classList.toggle('active', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (user) startHeroAutoplay();
+  }
+  function bindHeroCarousel(hero) {
+    if (hero.getAttribute('data-hero-bound') === '1') return;
+    hero.setAttribute('data-hero-bound', '1');
+    hero.addEventListener('mouseenter', function () { heroPaused.hover = true; });
+    hero.addEventListener('mouseleave', function () { heroPaused.hover = false; });
+    hero.addEventListener('focusin', function () { heroPaused.focus = true; });
+    hero.addEventListener('focusout', function (e) { if (!hero.contains(e.relatedTarget)) heroPaused.focus = false; });
+    var sx = 0, sy = 0, tracking = false;
+    hero.addEventListener('touchstart', function (e) {
+      if (!e.changedTouches || !e.changedTouches.length) return;
+      sx = e.changedTouches[0].clientX; sy = e.changedTouches[0].clientY; tracking = true;
+    }, { passive: true });
+    hero.addEventListener('touchend', function (e) {
+      if (!tracking || !e.changedTouches || !e.changedTouches.length) return;
+      tracking = false;
+      var dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+      if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy)) return;
+      showHeroSlide(heroIndex + (dx < 0 ? 1 : -1), true);
+    }, { passive: true });
+  }
+  function renderHero() {
+    var hero = $('#hero');
+    if (!hero) return;
+    if (!state.releases.length) {
+      stopHeroAutoplay();
+      hero.className = 'hero';
+      hero.innerHTML = '<div class="hero-grad"></div><div class="hero-inner"><div class="hero-text"><div class="hero-kicker">Twoja półka jest pusta</div><h1>Dodaj pierwszy film</h1><p>Dodaj tytuł ręcznie albo wklej całą listę z półki.</p><div class="hero-btns"><button class="btn primary" data-action="add">＋ Dodaj tytuł</button><button class="btn" data-action="bulk">☰ Wklej listę</button></div></div></div>';
+      return;
+    }
+    var slides = heroCarousel(new Date());
+    var key = slides.map(function (r) { return r.id; }).join('|');
+    if (key !== heroKey) { heroIndex = 0; heroKey = key; }
+    if (heroIndex >= slides.length) heroIndex = 0;
+    hero.className = 'hero hero-carousel';
+    hero.setAttribute('aria-roledescription', 'karuzela');
+    hero.setAttribute('aria-label', 'Wyróżnione w tym tygodniu');
+    var dots = slides.map(function (r, i) {
+      return '<button type="button" class="hero-dot' + (i === heroIndex ? ' active' : '') + '" data-hero-dot="' + i + '" role="tab" aria-label="Slajd ' + (i + 1) + ': ' + esc(r.title) + '" aria-selected="' + (i === heroIndex ? 'true' : 'false') + '"></button>';
+    }).join('');
+    hero.innerHTML = '<div class="hero-slides">' + slides.map(function (r, i) { return heroSlideHTML(r, i, i === heroIndex); }).join('') + '</div>' +
+      '<button type="button" class="hero-arrow prev" data-hero-prev aria-label="Poprzednie wyróżnienie">‹</button>' +
+      '<button type="button" class="hero-arrow next" data-hero-next aria-label="Następne wyróżnienie">›</button>' +
+      '<div class="hero-dots" role="tablist" aria-label="Wyróżnione slajdy">' + dots + '</div>';
+    bindHeroCarousel(hero);
+    startHeroAutoplay();
+  }
+
   // Kadr z filmu (TMDB backdrop) dla pozycji z katalogu startowego; inne pozycje: rozmyty plakat
   function heroBackdrop(r) { return (r && Object.prototype.hasOwnProperty.call(HERO_BACKDROPS, r.id) && safeUrl(HERO_BACKDROPS[r.id])) || ''; }
 
@@ -18695,6 +18891,9 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
     }
     if ((el = t.closest('[data-edit]'))) { var id = el.getAttribute('data-edit'); closeModal(); openForm(id); return; }
     if ((el = t.closest('[data-forsale]'))) { toggleForSale(el.getAttribute('data-forsale')); return; }
+    if ((el = t.closest('[data-hero-prev]'))) { showHeroSlide(heroIndex - 1, true); return; }
+    if ((el = t.closest('[data-hero-next]'))) { showHeroSlide(heroIndex + 1, true); return; }
+    if ((el = t.closest('[data-hero-dot]'))) { showHeroSlide(Number(el.getAttribute('data-hero-dot')), true); return; }
     if ((el = t.closest('[data-feature]'))) { state.featuredId = el.getAttribute('data-feature'); save(); renderHero(); toast('Ustawiono jako wyróżnione wydanie.', false); return; }
     if ((el = t.closest('[data-delete]'))) {
       var rid = el.getAttribute('data-delete'), rr = byId(rid); if (!rr) return;
@@ -18796,6 +18995,8 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:30px 16px 40px}
     weeklyPicksForDate: weeklyPicksForDate,
     warsawYmd: warsawYmd,
     heroBackdrop: function (id) { return heroBackdrop(byId(id)); },
+    heroCarousel: function (d) { return heroCarousel(d || null).map(function (r) { return { id: r.id, title: r.title, collection: heroIsCollection(r) }; }); },
+    heroWeek: function (d) { return localIsoWeek(heroDate(d || null)); },
     exportJSON: exportJSON,
     importJSON: function (text, mode) { return importText(text, mode || 'replace'); },
     migrate: migrate,
